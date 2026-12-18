@@ -1,134 +1,49 @@
 # SynthPred.jl
-[![Docs](https://img.shields.io/badge/docs-dev-blue.svg)](https://tymill.github.io/SynthPred/)
 
-[![DOI](https://zenodo.org/badge/955290469.svg)](https://doi.org/10.5281/zenodo.15090892)
+[![CI](https://github.com/TyMill/SynthPred/actions/workflows/CI.yml/badge.svg)](https://github.com/TyMill/SynthPred/actions/workflows/CI.yml)
+[![Documentation](https://img.shields.io/badge/docs-source-blue)](docs/src/index.md)
+[![Zenodo archive](https://zenodo.org/badge/955290469.svg)](https://doi.org/10.5281/zenodo.15090892)
 
-![GitHub all releases](https://img.shields.io/github/downloads/TyMill/SynthPred/total?label=📦%20Downloads&style=plastic)
+SynthPred is a Julia package for exploratory analysis, missing-data imputation and lightweight supervised classification. It supports explicit random seeds, training-only feature preprocessing, and auditable missingness reports.
 
+**Status:** v0.2.0 development; not yet registered in Julia General. The Zenodo badge points to the existing archive, not a new v0.2.0 deposit.
 
-**SynthPred.jl** is a Julia package for synthetic data analysis, advanced imputation (ARIMA, RNN), AutoML, and ensemble modeling.
+## Installation (Julia ≥ 1.10)
 
----
-
-## 🚀 Features
-
-- 🔍 Descriptive statistics and missing data reporting
-- 🧼 Simple and advanced imputation:
-  - Mean, median, mode
-  - Forward/backward fill
-  - Gaussian distribution sampling
-  - Time series-based: ARIMA
-  - Sequence learning-based: RNN (Flux.jl)
-- 🤖 AutoML for classification with lightweight Naive Bayes and KNN search
-- ⚖️ Blending top-performing models via ensembling
-- 📊 Predictions on new data
-- 📑 JSON/CSV imputation reports
-
----
-
-## 📦 Installation
+Before General registration:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/TyMill/SynthPred.jl")
+Pkg.add(url="https://github.com/TyMill/SynthPred.git")
 ```
 
----
+For a local checkout, execute `julia --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.test()'`.
 
-## 🧪 Quick Example
+## Classification
 
 ```julia
-using SynthPred
-using CSV, DataFrames
-
-# Load training data
-df = CSV.read("data/example.csv", DataFrame)
-
-# Explore data
-SynthPred.Exploration.describe_data(df)
-
-# Impute missing values (e.g. RNN strategy)
-df_clean, report = SynthPred.Imputer.impute_advanced(df, "rnn", threshold=0.1)
-mkpath("reports")  # ensure directory exists before saving
-SynthPred.Imputer.save_imputation_report(report, "reports/imputation_report.json")
-
-# Run AutoML pipeline
-top_models, scores = SynthPred.AutoML.run_automl(df_clean, :target)
-X = select(df_clean, Not(:target))
-y = df_clean[:, :target]
-ensemble = SynthPred.AutoML.blend_top_models(top_models, X, y)
-
-# Predict on new data
-Xnew = CSV.read("data/new_data.csv", DataFrame)
-preds = SynthPred.AutoML.predict_ensemble(ensemble, Xnew)
-println(preds)
+using SynthPred, DataFrames, Random
+using SynthPred.AutoML
+train = DataFrame(x=[1.,2.,missing,4.,5.,6.],
+                  group=["a","a","a","b","b","b"],
+                  target=["low","low","low","high","high","high"])
+specs, cv_scores = run_automl(train, :target; nfolds=3, rng=MersenneTwister(42))
+model = blend_top_models(specs, select(train, Not(:target)), train.target)
+predictions = predict_ensemble(model, DataFrame(x=[2.,5.], group=["a","new"]))
 ```
 
----
+The candidate set is Gaussian Naive Bayes and KNN with k = 1, 3, 5, 7. All candidates share stratified folds; preprocessing is fitted inside each training fold. Final prediction uses the fitted schema, training means, scaling and categorical vocabulary. Scores are used for model selection, not unbiased performance reporting. Use a held-out test set or nested CV for evaluation. This is a lightweight search, not an unrestricted AutoML system.
 
-## 📚 Documentation
+## Imputation
 
-- 📘 Module walkthroughs: [Exploration](https://tymill.github.io/SynthPred.jl/exploration/), [Imputer](https://tymill.github.io/SynthPred.jl/imputer/), [AutoML](https://tymill.github.io/SynthPred.jl/automl/)
-- 📖 Full API: [https://tymill.github.io/SynthPred.jl/api/](https://tymill.github.io/SynthPred.jl/api/)
-- 🌐 Documentation hub: [https://tymill.github.io/SynthPred.jl](https://tymill.github.io/SynthPred.jl)
-
----
-
-## 🧪 Project Structure
-
-```
-SynthPred/
-├── Project.toml
-├── src/
-│   ├── SynthPred.jl
-│   ├── Exploration.jl
-│   ├── Imputer.jl
-│   └── AutoML.jl
-├── data/
-│   ├── example.csv
-│   └── new_data.csv
-├── reports/
-│   └── imputation_report.json
-├── docs/
-│   └── src/index.md
-├── test/
-│   └── runtests.jl
-└── main.jl
+```julia
+using SynthPred.Imputer, DataFrames, Dates, Random
+df = DataFrame(time=collect(Date(2025,1,1):Day(1):Date(2025,1,12)),
+               x=[1.,2.,3.,4.,5.,6.,7.,8.,9.,10.,missing,12.])
+imputed, report = impute_advanced(df, "arima"; threshold=0.0, rng=MersenneTwister(42))
+save_imputation_report(report, "reports/imputation.csv")
 ```
 
----
+Simple methods: mean, median, mode, forward fill, backward fill. Advanced methods: Gaussian sampling, causal ARIMA(1,0,0) conditional least squares, causal scalar-input Elman RNN trained on past values. Temporal methods assume regular row spacing and unique timestamps; short histories use last observation and leading gaps remain missing. Values are not inferred from later observations. Use `exclude=[:target]` to protect target or identifier columns. Temporal methods process a single series, not multiple interleaved trajectories. Distribution and backward fill are retrospective: never apply them to all data before a predictive validation split. The AutoML pipeline already fits its own missing numeric value replacement and categorical encoding.
 
-## 📌 Roadmap
-
-- [x] Core modules: Exploration, Imputer, AutoML
-- [x] ARIMA and RNN-based imputations
-- [x] AutoML + majority-vote model blending
-- [x] Imputation reports (CSV/JSON)
-- [x] Documentation (Documenter.jl + GitHub Pages)
-- [ ] Exporting trained models (`JLD2`, `BSON`)
-- [ ] Web GUI with Pluto.jl or Dash.jl
-- [ ] Integration with JuliaHub and Zenodo DOI
-
----
-
-## 🤝 Contributing
-
-Pull requests are welcome! For major changes, please open an issue first to discuss your proposal.
-
----
-
-## 📜 License
-
-MIT License © 2025 Tymoteusz Miller
-
----
-
-## 📬 Contact
-
-📧 me@tymoteuszmiller.dev
-
-
----
-
-Built with ❤️ in Julia for real-world ML and scientific discovery.
-
+See [documentation sources](docs/src/index.md), [changelog](CHANGELOG.md), [release plan](ROADMAP.md), [benchmark protocol](benchmarks/README.md) and [license](LICENSE). Cite the relevant release using [CITATION.cff](CITATION.cff).

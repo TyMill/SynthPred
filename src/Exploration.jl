@@ -1,86 +1,54 @@
 module Exploration
 
-using DataFrames
-using Statistics
-using StatsBase
-using HypothesisTests
-using Missings
-using PrettyTables
+using DataFrames, Dates, Statistics, HypothesisTests
 
 export describe_data, infer_column_types, missing_report, run_basic_tests
 
-"""
-    infer_column_types(df::DataFrame)::Dict{Symbol, String}
-
-Infers the type of each column: :Continuous, :Categorical, :Datetime, :MissingOnly
-"""
-function infer_column_types(df::DataFrame)::Dict{Symbol, String}
-    types = Dict{Symbol, String}()
-    for col in names(df)
-        col_data = df[!, col]
-        if eltype(col_data) <: Union{Missing, Float64, Int}
-            unique_vals = length(unique(skipmissing(col_data)))
-            types[col] = unique_vals < 10 ? "Categorical" : "Continuous"
-        elseif eltype(col_data) <: Union{Missing, AbstractString}
-            types[col] = "Categorical"
-        elseif eltype(col_data) <: Union{Missing, Date, DateTime}
-            types[col] = "Datetime"
-        elseif all(ismissing, col_data)
-            types[col] = "MissingOnly"
-        else
-            types[col] = "Unknown"
-        end
+"""Infer column roles; entirely missing or empty columns are MissingOnly."""
+function infer_column_types(df::DataFrame)::Dict{Symbol,String}
+    types = Dict{Symbol,String}()
+    for name in names(df)
+        c = df[!,name]
+        T = Base.nonmissingtype(eltype(c))
+        types[Symbol(name)] = all(ismissing,c) ? "MissingOnly" :
+            T <: Dates.TimeType ? "Datetime" :
+            T <: AbstractString || T <: Bool ? "Categorical" :
+            T <: Real ? (length(unique(skipmissing(c))) < 10 ? "Categorical" : "Continuous") : "Unknown"
     end
     return types
 end
 
-"""
-    describe_data(df::DataFrame)
-
-Prints descriptive statistics and missing value summary.
-"""
-function describe_data(df::DataFrame)
-    println("📊 Descriptive Statistics:")
-    println("--------------------------------------------------")
-    println(describe(df))
-    println("--------------------------------------------------")
-    println("\n🧩 Missing Values Report:")
-    report = missing_report(df)
-    pretty_table(report)
-end
-
-"""
-    missing_report(df::DataFrame)::DataFrame
-
-Returns a DataFrame with the count and percentage of missing values per column.
-"""
+"""Return counts and percentages; empty tables report 0%."""
 function missing_report(df::DataFrame)::DataFrame
-    total = nrow(df)
-    colnames = names(df)
-    miss_count = [count(ismissing, df[!, col]) for col in colnames]
-    miss_percent = [round(100 * c / total, digits=2) for c in miss_count]
-
-    return DataFrame(Column=colnames, MissingCount=miss_count, MissingPercent=miss_percent)
+    counts = [count(ismissing,df[!,c]) for c in names(df)]
+    pct = nrow(df) == 0 ? zeros(length(counts)) : round.(100 .* counts ./ nrow(df); digits=2)
+    return DataFrame(Column=names(df), MissingCount=counts, MissingPercent=pct)
 end
 
-"""
-    run_basic_tests(df::DataFrame)
+"""Print descriptive statistics and missingness without changing the table."""
+function describe_data(df::DataFrame)
+    println("Descriptive statistics:")
+    show(stdout, MIME"text/plain"(), describe(df))
+    println("\nMissing values:")
+    show(stdout, MIME"text/plain"(), missing_report(df))
+    println()
+    return nothing
+end
 
-Runs Shapiro-Wilk test for normality and prints summary.
-"""
+"""Report Shapiro–Wilk results on finite, nonconstant numeric samples of size 3–5000."""
 function run_basic_tests(df::DataFrame)
-    println("\n🧪 Shapiro-Wilk Normality Test (numeric columns):")
-    for col in names(df)
-        col_data = skipmissing(df[!, col])
-        if eltype(col_data) <: Real && length(col_data) >= 3
-            try
-                result = HypothesisTests.shapiro_wilk_test(collect(col_data))
-                println(" - $(col): p = $(round(result.pvalue, digits=4)) → $(result.pvalue < 0.05 ? "NOT normal" : "normal")")
-            catch
-                println(" - $(col): Could not compute test (likely constant values)")
-            end
+    results = DataFrame(Column=String[], N=Int[], PValue=Union{Missing,Float64}[])
+    for name in names(df)
+        c = df[!,name]
+        Base.nonmissingtype(eltype(c)) !== Union{} && Base.nonmissingtype(eltype(c)) <: Real || continue
+        vals = Float64[v for v in skipmissing(c) if isfinite(v)]
+        p = if 3 <= length(vals) <= 5000 && length(unique(vals)) > 1
+            HypothesisTests.pvalue(HypothesisTests.ShapiroWilkTest(vals))
+        else
+            missing
         end
+        push!(results,(name,length(vals),p))
     end
+    return results
 end
-
-end # module
+end

@@ -25,54 +25,78 @@ end
 const AnyModelSpec = ModelSpec{F,G} where {F,G}
 const AnyFittedModel = FittedModel{S,M} where {S,M}
 
-"""Container holding the fitted models used for prediction."""
+"""Training-only feature transformation; unknown categories have a reserved bucket."""
+struct FeatureSpec
+    name::String
+    kind::Symbol
+    mean::Float64
+    scale::Float64
+    levels::Vector{String}
+end
+
+struct Preprocessor
+    specs::Vector{FeatureSpec}
+end
+
 struct EnsembleModel
     models::Vector{AnyFittedModel}
     labels::Vector{Any}
+    preprocessor::Preprocessor
 end
 
-"""Encode a feature column into a numeric vector."""
-function encode_column(col::AbstractVector)
-    T = Base.nonmissingtype(eltype(col))
+function numeric_value(v, kind)
+    ismissing(v) && return missing
+    x = kind == :time ? Float64(Dates.value(v)) : Float64(v)
+    isfinite(x) || throw(ArgumentError("non-finite numeric feature"))
+    return x
+end
 
-    if T <: Real
-        data = Union{Missing, Float64}[ismissing(v) ? missing : Float64(v) for v in col]
-        return fill_missing_numeric(data)
-    elseif T <: Dates.TimeType
-        data = Union{Missing, Float64}[ismissing(v) ? missing : Float64(Dates.value(v)) for v in col]
-        return fill_missing_numeric(data)
-    else
-        str_data = String[ismissing(v) ? "__missing__" : string(v) for v in col]
-        mapping = Dict{String, Int}()
-        encoded = Vector{Float64}(undef, length(str_data))
-        for (i, val) in enumerate(str_data)
-            idx = get!(mapping, val, length(mapping) + 1)
-            encoded[i] = Float64(idx)
+"""Fit numeric statistics and categorical vocabularies exclusively on training rows."""
+function fit_preprocessor(df::DataFrame)
+    nrow(df) > 0 && ncol(df) > 0 || throw(ArgumentError("nonempty feature table required"))
+    specs = FeatureSpec[]
+    for name in names(df)
+        c = df[!, name]
+        T = Base.nonmissingtype(eltype(c))
+        kind = T === Union{} ? :categorical : T <: Dates.TimeType ? :time : T <: Real ? :numeric : :categorical
+        if kind == :categorical
+            levels = sort!(unique(String[string(v) for v in skipmissing(c)]))
+            push!(specs, FeatureSpec(name, kind, 0.0, 1.0, levels))
+        else
+            vals = Float64[numeric_value(v, kind) for v in skipmissing(c)]
+            mu = isempty(vals) ? 0.0 : mean(vals)
+            sigma = length(vals) < 2 ? 1.0 : std(vals; corrected=false)
+            (!isfinite(sigma) || sigma <= eps(Float64)) && (sigma = 1.0)
+            push!(specs, FeatureSpec(name, kind, mu, sigma, String[]))
         end
-        return encoded
     end
+    return Preprocessor(specs)
 end
 
-"""Replace missing numeric values with the column mean."""
-function fill_missing_numeric(vec::Vector{Union{Missing, Float64}})
-    if isempty(vec)
-        return Float64[]
-    elseif all(ismissing, vec)
-        return zeros(Float64, length(vec))
+"""Apply a fitted transformation, with columns aligned by name."""
+function transform_features(pre::Preprocessor, df::DataFrame)
+    Set(names(df)) == Set(s.name for s in pre.specs) ||
+        throw(ArgumentError("feature schema differs from training data"))
+    width = sum(s.kind == :categorical ? length(s.levels) + 2 : 1 for s in pre.specs)
+    X = zeros(Float64, nrow(df), width)
+    offset = 0
+    for s in pre.specs
+        c = df[!, s.name]
+        if s.kind == :categorical
+            mapping = Dict(v => i for (i,v) in enumerate(s.levels))
+            for (i,v) in enumerate(c)
+                pos = ismissing(v) ? length(s.levels)+1 : get(mapping,string(v),length(s.levels)+2)
+                X[i,offset+pos] = 1.0
+            end
+            offset += length(s.levels)+2
+        else
+            for (i,v) in enumerate(c)
+                X[i,offset+1] = (coalesce(numeric_value(v,s.kind),s.mean)-s.mean)/s.scale
+            end
+            offset += 1
+        end
     end
-
-    mean_val = mean(skipmissing(vec))
-    return [Float64(coalesce(v, mean_val)) for v in vec]
-end
-
-"""Encode all feature columns of a ``DataFrame`` into a numeric matrix."""
-function encode_features(df::DataFrame)
-    if ncol(df) == 0
-        return zeros(Float64, nrow(df), 0)
-    end
-
-    cols = [encode_column(df[!, name]) for name in names(df)]
-    return hcat(cols...)
+    return X
 end
 
 """Encode the target vector into integer labels."""
@@ -194,171 +218,100 @@ function accuracy_score(pred::AbstractVector{Int}, truth::AbstractVector{Int})
     return isempty(truth) ? 0.0 : sum(pred .== truth) / length(truth)
 end
 
-function kfold_indices(n::Int, k::Int)
-    k = clamp(k, 1, n)
-    indices = collect(1:n)
-    shuffle!(indices)
-
-    fold_sizes = fill(div(n, k), k)
-    remainder = rem(n, k)
-    for i in 1:remainder
-        fold_sizes[i] += 1
-    end
-
-    folds = Vector{Vector{Int}}(undef, k)
-    start = 1
-    for i in 1:k
-        stop = start + fold_sizes[i] - 1
-        folds[i] = indices[start:stop]
-        start = stop + 1
-    end
-
-    return folds
-end
-
-function evaluate_model(spec::AnyModelSpec, X::Matrix{Float64}, y::Vector{Int}; nfolds::Int=5)
-    n = size(X, 1)
-    if n == 0
-        return 0.0
-    elseif n == 1
-        model = spec.fit(X, y)
-        preds = spec.predict(model, X)
-        return accuracy_score(preds, y)
-    end
-
-    k = clamp(min(nfolds, n), 2, n)
-    folds = kfold_indices(n, k)
-    scores = Float64[]
-
-    for i in 1:length(folds)
-        test_idx = folds[i]
-        train_idx = Int[]
-        for j in 1:length(folds)
-            j == i && continue
-            append!(train_idx, folds[j])
+"""Stratified fold indices with a shared explicit RNG."""
+function kfold_indices(y::Vector{Int}, k::Int, rng::AbstractRNG)
+    folds = [Int[] for _ in 1:k]
+    offset = 0
+    for label in sort(unique(y))
+        idx = shuffle(rng, findall(==(label), y))
+        for (i,j) in enumerate(idx)
+            push!(folds[mod(offset+i-1,k)+1],j)
         end
-
-        model = spec.fit(X[train_idx, :], y[train_idx])
-        preds = spec.predict(model, X[test_idx, :])
-        push!(scores, accuracy_score(preds, y[test_idx]))
+        offset += length(idx)
     end
-
-    return mean(scores)
+    return folds
 end
 
 function default_model_specs()
     AnyModelSpec[
         ModelSpec("Gaussian Naive Bayes", fit_gaussian_nb, predict_gaussian_nb),
-        ModelSpec("K-Nearest Neighbors (k=3)", (X, y) -> fit_knn(X, y; k=3), predict_knn)
+        ModelSpec("K-Nearest Neighbors (k=3)", (X,y) -> fit_knn(X,y;k=3), predict_knn),
+        ModelSpec("K-Nearest Neighbors (k=1)", (X,y) -> fit_knn(X,y;k=1), predict_knn),
+        ModelSpec("K-Nearest Neighbors (k=5)", (X,y) -> fit_knn(X,y;k=5), predict_knn),
+        ModelSpec("K-Nearest Neighbors (k=7)", (X,y) -> fit_knn(X,y;k=7), predict_knn)
     ]
 end
 
 """
-    run_automl(df::DataFrame, target_col::Symbol; max_models=5, nfolds=5)
+    run_automl(df, target_col; max_models=5, nfolds=5, top_k=2, rng=MersenneTwister(42))
 
-Evaluate a collection of lightweight models and return the top performers
-according to cross-validated accuracy.
+Compare candidate classifiers on identical stratified folds. Fit preprocessing
+inside each training fold. Scores are selection estimates, not independent
+generalization estimates; use a held-out test set or nested CV for reporting.
 """
-function run_automl(df::DataFrame, target_col::Symbol; max_models::Int=5, nfolds::Int=5)
-    y_raw = df[!, target_col]
-    X_df = select(df, Not(target_col))
-
-    X = encode_features(X_df)
-    y, _ = encode_target(y_raw)
-
-    available = default_model_specs()
-    limit = min(max_models, length(available))
-    if limit <= 0
-        @warn "max_models keyword resulted in no models being evaluated."
-        return AnyModelSpec[], Float64[]
+function run_automl(df::DataFrame, target_col::Symbol; max_models::Int=5,
+                    nfolds::Int=5, top_k::Int=2, rng::AbstractRNG=MersenneTwister(42))
+    n = nrow(df)
+    n >= 2 || throw(ArgumentError("at least two rows are required"))
+    nfolds >= 2 || throw(ArgumentError("nfolds must be at least 2"))
+    max_models >= 1 && top_k >= 1 || throw(ArgumentError("model counts must be positive"))
+    y, _ = encode_target(df[!,target_col])
+    length(unique(y)) >= 2 || throw(ArgumentError("at least two target classes are required"))
+    features = select(df, Not(target_col))
+    folds = kfold_indices(y, min(nfolds,n), rng)
+    prepared = map(eachindex(folds)) do i
+        test = folds[i]
+        train = reduce(vcat, (folds[j] for j in eachindex(folds) if j != i))
+        prep = fit_preprocessor(features[train,:])
+        (transform_features(prep,features[train,:]), y[train],
+         transform_features(prep,features[test,:]), y[test])
     end
-    selected_specs = available[1:limit]
-
-    results = Tuple{AnyModelSpec, Float64}[]
-    for spec in selected_specs
-        try
-            score = evaluate_model(spec, X, y; nfolds=nfolds)
-            push!(results, (spec, score))
-        catch err
-            @warn "Model $(spec.name) failed during evaluation" exception=err
+    specs = default_model_specs()
+    specs = specs[1:min(max_models,length(specs))]
+    scores = map(specs) do spec
+        correct = 0
+        for (Xtr,ytr,Xte,yte) in prepared
+            correct += sum(spec.predict(spec.fit(Xtr,ytr),Xte) .== yte)
         end
+        correct/n
     end
-
-    if isempty(results)
-        @warn "No models were successfully evaluated."
-        return AnyModelSpec[], Float64[]
-    end
-
-    sorted_results = sort(results, by = x -> -x[2])
-    k = min(2, length(sorted_results))
-    if k < 2
-        @warn "Only $(k) model(s) successfully evaluated; returning available result(s)."
-    end
-
-    selected = sorted_results[1:k]
-    println("🏆 Top $(k) Model$(k == 1 ? "" : "s"):")
-    for (i, (spec, score)) in enumerate(selected)
-        println("$(i). $(spec.name) | Accuracy: $(round(score, digits=4))")
-    end
-
-    top_models = first.(selected)
-    performances = last.(selected)
-    return top_models, performances
+    order = sortperm(scores; rev=true, alg=Base.Sort.MergeSort)
+    selected = order[1:min(top_k,length(order))]
+    return specs[selected], scores[selected]
 end
 
 """
-    blend_top_models(models::AbstractVector{<:AnyModelSpec}, X::DataFrame, y)
+    blend_top_models(models, X, y)
 
-Fit the selected models on the full dataset and build a simple majority-vote
-ensemble. If only a single model is provided the fitted model is returned.
+Fit selected classifiers and a shared preprocessor on the supplied training set.
+The returned ensemble retains the fitted feature schema.
 """
 function blend_top_models(models::AbstractVector{<:AnyModelSpec}, X::DataFrame, y)
-    if isempty(models)
-        throw(ArgumentError("blend_top_models requires at least one model, but none were provided."))
-    end
-
-    encoded_X = encode_features(X)
+    isempty(models) && throw(ArgumentError("at least one model required"))
+    length(y) == nrow(X) || throw(ArgumentError("feature/target length mismatch"))
+    pre = fit_preprocessor(X)
+    encoded_X = transform_features(pre,X)
     encoded_y, labels = encode_target(y)
-
-    selected = length(models) == 1 ? models : models[1:min(2, length(models))]
-    fitted_models = AnyFittedModel[]
-
-    for spec in selected
-        fitted = spec.fit(encoded_X, encoded_y)
-        push!(fitted_models, FittedModel(spec, fitted))
-    end
-
-    if length(selected) == 1
-        @warn "Only one model provided; returning fitted model without ensembling."
-    else
-        println("✅ Ensemble model trained.")
-    end
-
-    return EnsembleModel(fitted_models, labels)
+    fitted = AnyFittedModel[FittedModel(spec,spec.fit(encoded_X,encoded_y)) for spec in models]
+    return EnsembleModel(fitted,labels,pre)
 end
 
 """
-    predict_ensemble(mach::EnsembleModel, Xnew::DataFrame)
+    predict_ensemble(ensemble, Xnew)
 
-Generate predictions from the fitted ensemble using majority voting.
+Predict using training-time preprocessing. Vote ties go to the
+highest-ranked participating model (input model order).
 """
 function predict_ensemble(mach::EnsembleModel, Xnew::DataFrame)
-    if isempty(mach.models)
-        return Any[]
-    end
-
-    encoded_X = encode_features(Xnew)
-    votes = [model.spec.predict(model.model, encoded_X) for model in mach.models]
-
-    n_samples = size(encoded_X, 1)
-    aggregated = Vector{Int}(undef, n_samples)
-
-    for i in 1:n_samples
-        row = [votes[j][i] for j in 1:length(votes)]
-        aggregated[i] = majority_vote(row)
-    end
-
-    return [mach.labels[idx] for idx in aggregated]
+    X = transform_features(mach.preprocessor,Xnew)
+    votes = [m.spec.predict(m.model,X) for m in mach.models]
+    return [begin
+        row = [v[i] for v in votes]
+        counts = countmap(row)
+        top = maximum(values(counts))
+        label = first(v for v in row if counts[v] == top)
+        mach.labels[label]
+    end for i in 1:size(X,1)]
 end
 
 end # module

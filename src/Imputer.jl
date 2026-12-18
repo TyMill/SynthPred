@@ -1,235 +1,191 @@
 module Imputer
 
-using DataFrames, Statistics, StatsBase, Distributions
-using Impute, Dates, JSON, CSV
-using Flux
-using StateSpaceModels
+using DataFrames, Statistics, StatsBase, Dates, JSON, CSV, Random, LinearAlgebra
 
 export impute_simple, impute_advanced, save_imputation_report
 
-# ----------------------------
-# Simple Imputation
-# ----------------------------
-"""
-    impute_simple(df::DataFrame, method::String)::DataFrame
-
-Simple methods: "mean", "median", "mode", "ffill", "bfill"
-"""
-function impute_simple(df::DataFrame, method::String)::DataFrame
-    df_clean = deepcopy(df)
-
-    for col in names(df)
-        col_data = df[!, col]
-
-        if eltype(col_data) <: Union{Missing, Number}
-            if method == "mean"
-                df_clean[!, col] = Impute.impute(col_data, Impute.mean)
-            elseif method == "median"
-                df_clean[!, col] = Impute.impute(col_data, Impute.median)
-            elseif method == "mode"
-                df_clean[!, col] = Impute.impute(col_data, Impute.mode)
+"""Fill missing cells without changing the input. All-missing columns stay missing."""
+function impute_simple(df::DataFrame, method::String; exclude=Symbol[])::DataFrame
+    method in ("mean","median","mode","ffill","bfill") || throw(ArgumentError("unknown imputation method: $method"))
+    out = copy(df)
+    for name in names(df)
+        Symbol(name) in Symbol.(exclude) && continue
+        c = df[!,name]
+        any(ismissing,c) || continue
+        observed = collect(skipmissing(c))
+        isempty(observed) && continue
+        if method in ("ffill","bfill")
+            v = copy(c)
+            previous = missing
+            for i in (method == "ffill" ? eachindex(v) : reverse(eachindex(v)))
+                if ismissing(v[i])
+                    v[i] = previous
+                else
+                    previous = v[i]
+                end
             end
-        elseif method == "mode" && eltype(col_data) <: Union{Missing, AbstractString}
-            df_clean[!, col] = Impute.impute(col_data, Impute.mode)
-        elseif method in ["ffill", "bfill"]
-            df_clean[!, col] = Impute.locf(df[!, col]; rev=(method == "bfill"))
+            out[!,name] = v
+        elseif method == "mode"
+            out[!,name] = coalesce.(c,mode(observed))
+        elseif Base.nonmissingtype(eltype(c)) <: Real
+            value = method == "mean" ? mean(observed) : median(observed)
+            out[!,name] = coalesce.(c,value)
         end
     end
-
-    return df_clean
+    return out
 end
 
-# ----------------------------
-# Helpers
-# ----------------------------
 function detect_time_column(df::DataFrame)
-    for col in names(df)
-        if eltype(df[!, col]) <: Union{Date, DateTime}
-            return col
-        end
+    for name in names(df)
+        Base.nonmissingtype(eltype(df[!,name])) <: Dates.TimeType && return Symbol(name)
     end
     return nothing
 end
 
-# ----------------------------
-# ARIMA Imputation
-# ----------------------------
-function arima_impute(df::DataFrame, col::Symbol, time_col::Symbol)::Vector
-    perm = sortperm(df[!, time_col])
-    df_sorted = df[perm, :]
-    y_sorted = df_sorted[!, col]
-    observed = collect(skipmissing(y_sorted))
-    result = Vector{eltype(df[!, col])}(undef, nrow(df))
-
-    if length(observed) < 10
-        println("⚠️ Too few values for ARIMA.")
-        result[perm] = y_sorted
-        return result
-    end
-
-    history = Float64.(observed)
-    y_filled = copy(y_sorted)
-
-    for i in eachindex(y_sorted)
-        if ismissing(y_sorted[i])
-            model = SARIMA(history, order=(1, 0, 0), seasonal=(0, 0, 0, 0))
-            results = fit(model)
-            prediction = forecast(results, 1)
-
-            value = if prediction isa AbstractVector
-                prediction[1]
-            elseif hasproperty(prediction, :predicted_mean)
-                getproperty(prediction, :predicted_mean)[1]
-            elseif hasproperty(prediction, :forecast)
-                getproperty(prediction, :forecast)[1]
-            else
-                error("Unsupported forecast result from StateSpaceModels")
-            end
-
-            y_filled[i] = convert(eltype(y_filled), value)
-            push!(history, Float64(value))
-        end
-    end
-
-    result[perm] = y_filled
-    return result
+function time_permutation(df, time_col)
+    time_col === nothing && throw(ArgumentError("temporal imputation requires a Date/DateTime column or explicit time_col"))
+    t = df[!,time_col]
+    any(ismissing,t) && throw(ArgumentError("time column contains missing values"))
+    length(unique(t)) == length(t) || throw(ArgumentError("time column must contain unique timestamps"))
+    return sortperm(t)
 end
 
-# ----------------------------
-# RNN Imputation
-# ----------------------------
-function rnn_impute(df::DataFrame, col::Symbol, time_col::Symbol; window=5, epochs=50)
-    perm = sortperm(df[!, time_col])
-    df_sorted = df[perm, :]
-    y_sorted = df_sorted[!, col]
-    values = skipmissing(y_sorted) |> collect |> Float32.
-    result = Vector{eltype(df[!, col])}(undef, nrow(df))
+# ARIMA(1,0,0) conditional least squares; fit on the available prefix only.
+function ar1_forecast(history::Vector{Float64})
+    length(history) < 10 && return last(history)
+    x = history[1:end-1]
+    y = history[2:end]
+    mx,my = mean(x),mean(y)
+    denom = sum(abs2,x .- mx)
+    denom <= eps(Float64) && return last(history)
+    phi = sum((x .- mx).*(y .- my))/denom
+    pred = my + phi*(last(history)-mx)
+    return isfinite(pred) ? pred : last(history)
+end
 
-    if length(values) < window + 5
-        println("⚠️ Too few values for RNN.")
-        result[perm] = y_sorted
-        return result
-    end
-
-    X = [values[i:i+window-1] for i in 1:(length(values) - window)]
-    Y = [values[i+window] for i in 1:(length(values) - window)]
-
-    x_data = hcat(X...) |> reshape(_, window, 1, :)
-    y_data = Float32.(Y) |> reshape(1, 1, :)
-
-    model = Chain(RNN(window, 16, tanh), Dense(16, 1))
-    opt = ADAM()
-    loss(x, y) = Flux.mse(model(x), y)
-    ps = Flux.params(model)
-
+# Small scalar-input Elman RNN, trained with truncated BPTT and explicit RNG.
+# No external deep-learning framework is required. Each sequence resets state.
+function rnn_forecast(history::Vector{Float64}, rng::AbstractRNG; window::Int, epochs::Int, hidden::Int=8)
+    length(history) < window+5 && return last(history)
+    # Bound computational cost while retaining the latest past observations.
+    history = history[max(1,length(history)-255):end]
+    mu = mean(history)
+    sigma = std(history; corrected=false)
+    (!isfinite(sigma) || sigma <= eps(Float64)) && return last(history)
+    z = (history .- mu)./sigma
+    u = randn(rng,hidden).*0.1
+    W = randn(rng,hidden,hidden).*(0.1/sqrt(hidden))
+    b = zeros(hidden)
+    v = randn(rng,hidden).*0.1
+    c = 0.0
+    lr = 0.01
     for _ in 1:epochs
-        Flux.train!(loss, ps, [(x_data, y_data)], opt)
-    end
-
-    y_filled = copy(y_sorted)
-    input_seq = values[end-window+1:end]
-
-    for i in eachindex(y_sorted)
-        if ismissing(y_sorted[i])
-            x = reshape(Float32.(input_seq), window, 1, 1)
-            prediction = model(x)[1]
-            y_filled[i] = prediction
-            push!(input_seq, prediction)
-            popfirst!(input_seq)
+        for i in 1:length(z)-window
+            h = zeros(hidden,window+1)
+            for t in 1:window
+                h[:,t+1] = tanh.(u*z[i+t-1] + W*h[:,t] + b)
+            end
+            err = dot(v,h[:,end])+c-z[i+window]
+            dv = err*h[:,end]
+            du, dW, db = zeros(hidden), zeros(hidden,hidden), zeros(hidden)
+            dh = err*v
+            for t in window:-1:1
+                da = dh .* (1 .- h[:,t+1].^2)
+                du += da*z[i+t-1]
+                dW += da*h[:,t]'
+                db += da
+                dh = W'*da
+            end
+            u .-= lr .* clamp.(du,-5,5)
+            W .-= lr .* clamp.(dW,-5,5)
+            b .-= lr .* clamp.(db,-5,5)
+            v .-= lr .* clamp.(dv,-5,5)
+            c -= lr*clamp(err,-5,5)
         end
     end
+    h = zeros(hidden)
+    for val in z[end-window+1:end]
+        h = tanh.(u*val + W*h + b)
+    end
+    pred = mu + sigma*(dot(v,h)+c)
+    return isfinite(pred) ? pred : last(history)
+end
 
-    result[perm] = y_filled
+function temporal_fill(c, perm, method, rng; window, epochs)
+    # Preserve the input row order; leading gaps cannot be forecast and stay missing.
+    result = Union{Missing,Float64}[ismissing(v) ? missing : Float64(v) for v in c]
+    history = Float64[]
+    for i in perm
+        if !ismissing(result[i])
+            isfinite(result[i]) || throw(ArgumentError("non-finite observation"))
+            push!(history,result[i])
+        elseif !isempty(history)
+            value = method == "arima" ? ar1_forecast(history) :
+                rnn_forecast(history,rng;window,epochs)
+            result[i] = value
+            push!(history,value)
+        end
+    end
     return result
 end
 
-# ----------------------------
-# Advanced Imputation
-# ----------------------------
-function impute_advanced(df::DataFrame, method::String; threshold=0.1)
-    df_clean = deepcopy(df)
-    nrows = nrow(df)
-    time_col = detect_time_column(df)
-    report = DataFrame(Column=String[], Method=String[], ImputedCount=Int[])
+"""
+    impute_advanced(df, method; threshold=0.1, time_col=nothing, exclude=Symbol[],
+                    rng=MersenneTwister(42), window=5, epochs=20)
 
-    for col in names(df)
-        if col == time_col
-            continue
-        end
-
-        col_data = df[!, col]
-        n_missing = count(ismissing, col_data)
-        frac_missing = n_missing / nrows
-
-        if frac_missing >= threshold && eltype(col_data) <: Union{Missing, Number}
-            imputed_count = 0
-            performed_imputation = false
-
+Distribution sampling is retrospective; don't apply it to all rows before
+validation. ARIMA(1,0,0) and RNN use only preceding rows, in timestamp order.
+Short histories use last observation; leading gaps stay missing. Temporal
+methods assume row steps represent regular sampling intervals. Returns
+a table and an audit report, including unfilled cells.
+"""
+function impute_advanced(df::DataFrame, method::String; threshold::Real=0.1,
+                         time_col::Union{Nothing,Symbol}=nothing, exclude=Symbol[],
+                         rng::AbstractRNG=MersenneTwister(42), window::Int=5, epochs::Int=20)
+    method in ("distribution","arima","rnn") || throw(ArgumentError("unknown advanced method: $method"))
+    0 <= threshold <= 1 || throw(ArgumentError("threshold must be in [0,1]"))
+    1 <= window <= 250 && epochs > 0 || throw(ArgumentError("invalid RNN window/epochs"))
+    out = copy(df)
+    report = DataFrame(Column=String[],Method=String[],ImputedCount=Int[],RemainingMissing=Int[])
+    nrow(df) == 0 && return out,report
+    time_col = isnothing(time_col) ? detect_time_column(df) : time_col
+    perm = method == "distribution" ? Int[] : time_permutation(df,time_col)
+    for name in names(df)
+        Symbol(name) == time_col && continue
+        Symbol(name) in Symbol.(exclude) && continue
+        c = df[!,name]
+        nmiss = count(ismissing,c)
+        (nmiss > 0 && nmiss/nrow(df) >= threshold && Base.nonmissingtype(eltype(c)) <: Real) || continue
+        obs = Float64.(collect(skipmissing(c)))
+        all(isfinite,obs) || throw(ArgumentError("non-finite observation in $name"))
+        if !isempty(obs)
             if method == "distribution"
-                vals = collect(skipmissing(col_data))
-
-                if !isempty(vals)
-                    μ = mean(vals)
-                    σ = std(vals)
-                    if !isfinite(σ) || σ == 0
-                        σ = eps(typeof(σ))
-                    end
-
-                    dist = Normal(μ, σ)
-                    df_clean[!, col] = coalesce.(col_data, rand(dist, nrows))
-                    imputed_count = n_missing
-                    performed_imputation = true
-                end
-
-            elseif method == "arima" && time_col !== nothing
-                println("ARIMA imputing $col...")
-                before = count(ismissing, df[!, col])
-                df_clean[!, col] = arima_impute(df, Symbol(col), Symbol(time_col))
-                after = count(ismissing, df_clean[!, col])
-                imputed_count = before - after
-                performed_imputation = true
-
-            elseif method == "rnn" && time_col !== nothing
-                println("RNN imputing $col...")
-                before = count(ismissing, df[!, col])
-                df_clean[!, col] = rnn_impute(df, Symbol(col), Symbol(time_col))
-                after = count(ismissing, df_clean[!, col])
-                imputed_count = before - after
-                performed_imputation = true
-            end
-
-            if performed_imputation
-                push!(report, (col, method, imputed_count))
+                mu = mean(obs)
+                sigma = length(obs) == 1 ? 0.0 : std(obs)
+                out[!,name] = Union{Missing,Float64}[ismissing(v) ? mu + sigma*randn(rng) : Float64(v) for v in c]
+            else
+                out[!,name] = temporal_fill(c,perm,method,rng;window,epochs)
             end
         end
+        remaining = count(ismissing,out[!,name])
+        push!(report,(name,method,nmiss-remaining,remaining))
     end
-
-    println("📝 Imputation Report:")
-    show(report)
-
-    return df_clean, report
+    return out,report
 end
 
-# ----------------------------
-# Save report
-# ----------------------------
+"""Save the imputation audit report as CSV or JSON."""
 function save_imputation_report(report::DataFrame, filename::String)
-    dir = dirname(filename)
-    if !isempty(dir)
-        mkpath(dir)
-    end
-
-    if endswith(filename, ".csv")
-        CSV.write(filename, report)
-    elseif endswith(filename, ".json")
-        json_data = [Dict("Column"=>row.Column, "Method"=>row.Method, "ImputedCount"=>row.ImputedCount) for row in eachrow(report)]
-        open(filename, "w") do io
-            JSON.print(io, json_data)
-        end
+    ext = lowercase(splitext(filename)[2])
+    ext in (".csv",".json") || throw(ArgumentError("use CSV or JSON"))
+    mkpath(dirname(abspath(filename)))
+    if ext == ".csv"
+        CSV.write(filename,report)
     else
-        error("Unsupported format (use .csv or .json)")
+        open(filename,"w") do io
+            JSON.print(io,[Dict(n=>row[n] for n in names(report)) for row in eachrow(report)])
+        end
     end
-    println("✅ Report saved to $filename")
+    return filename
 end
 
-end # module
+end
