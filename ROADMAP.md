@@ -10,8 +10,9 @@
 - [ ] Review API compatibility and observed-value preservation on realistic tables.
 
 ## Gate B — scientific validation
-- [x] Add an executable CI pilot benchmark and artifact export (results pending).
-- [ ] Run seeded benchmarks against simple baselines across MCAR/MAR and contiguous gaps.
+- [x] Complete executable CI pilot benchmark and artifact export (run 50345864280; see benchmarks/PILOT_RESULTS.md).
+- [x] Freeze extended validation protocol on real and synthetic data; CI execution pending.
+- [ ] Review extended causal benchmarks across randomly missing and contiguous gaps; MAR/MNAR remain future work.
 - [ ] Use independent holdout or nested CV for classification. Include accuracy and
       balanced accuracy, uncertainty across seeds, runtime and memory.
 - [ ] Compare standalone imputation and downstream prediction; report failures.
