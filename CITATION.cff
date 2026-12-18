@@ -2,7 +2,7 @@ cff-version: 1.2.0
 message: "If you use SynthPred.jl, please cite the version and commit used."
 title: SynthPred.jl
 version: 0.2.0
-repository-code: "https://github.com/TyMill/SynthPred"
+repository-code: "https://github.com/TyMill/SynthPred.jl"
 license: MIT
 authors:
   - family-names: Miller

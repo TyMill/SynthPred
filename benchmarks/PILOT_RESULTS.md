@@ -1,6 +1,6 @@
 # SynthPred v0.2.0 smoke benchmark — completed 2026-12-18
 
-Source: https://github.com/TyMill/SynthPred/actions/runs/50345864280
+Source: https://github.com/TyMill/SynthPred.jl/actions/runs/50345864280
 Commit: `eebfbb8fff93ba5ac3cd4641cbc07046fb1ff83b`
 Artifact: `synthpred-smoke-benchmark-julia110-50345864280`.
 Three seeds, one synthetic AR(1) process, mean RMSE over seeds.

@@ -1,12 +1,12 @@
 # SynthPred.jl
 
-[![CI](https://github.com/TyMill/SynthPred/actions/workflows/CI.yml/badge.svg)](https://github.com/TyMill/SynthPred/actions/workflows/CI.yml)
+[![CI](https://github.com/TyMill/SynthPred.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/TyMill/SynthPred.jl/actions/workflows/CI.yml)
 [![Documentation](https://img.shields.io/badge/docs-source-blue)](docs/src/index.md)
 [![Zenodo archive](https://zenodo.org/badge/955290469.svg)](https://doi.org/10.5281/zenodo.15090892)
 
 SynthPred is a Julia package for exploratory analysis, missing-data imputation and lightweight supervised classification. It supports explicit random seeds, training-only feature preprocessing, and auditable missingness reports.
 
-**Status:** v0.2.0 development; not yet registered in Julia General. The Zenodo badge points to the existing archive, not a new v0.2.0 deposit.
+**Status:** v0.2.0 validated release candidate; General registration pending. The Zenodo badge points to the existing archive, not a new v0.2.0 deposit.
 
 ## Installation (Julia ≥ 1.10)
 
@@ -14,10 +14,14 @@ Before General registration:
 
 ```julia
 using Pkg
-Pkg.add(url="https://github.com/TyMill/SynthPred.git")
+Pkg.add(url="https://github.com/TyMill/SynthPred.jl.git")
 ```
 
 For a local checkout, execute `julia --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.test()'`.
+
+## Validation
+
+The release candidate passed the six OS/Julia test configurations, documentation build, a 36-run pilot and a 440-run extended benchmark. See [extended validation results](benchmarks/EXTENDED_RESULTS.md) for individual scenario results, reproducibility links and limitations. These experiments do not establish universal superiority.
 
 ## Classification
 
