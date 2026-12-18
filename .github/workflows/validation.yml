@@ -1,0 +1,48 @@
+name: Extended validation
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  extended:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.10'
+      - uses: julia-actions/cache@v2
+      - name: Resolve environment
+        run: julia --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+      - name: Fetch pinned public dataset snapshots and verify hashes
+        run: |
+          mkdir -p validation-input validation-output
+          base=https://raw.githubusercontent.com/vincentarelbundock/Rdatasets/1dcc2bf5f955cc1224a3e1307256e1fe86b68dae/csv/datasets
+          curl --fail --location --retry 3 "$base/iris.csv" -o validation-input/iris.csv
+          curl --fail --location --retry 3 "$base/airquality.csv" -o validation-input/airquality.csv
+          printf '%s\n' '398fadb8f48750d386d670e0b15c65944919682373bcaba59650c33eb5474362  validation-input/iris.csv' '65d2c4afd976c169af9bb0bd97e9e78e1e8a185f1b52e2e3153e30f90c7fb5f8  validation-input/airquality.csv' | sha256sum --check
+          sha256sum validation-input/*.csv > validation-output/input_sha256.txt
+          printf '%s\n' "$base/iris.csv" "$base/airquality.csv" > validation-output/input_sources.txt
+      - name: Execute extended experiment
+        run: |
+          julia --project=. benchmarks/extended.jl validation-input/iris.csv validation-input/airquality.csv validation-output
+          cp Project.toml Manifest.toml benchmarks/VALIDATION_PROTOCOL.md validation-output/
+          git rev-parse HEAD > validation-output/commit.txt
+          printf '%s\n' 'julia --project=. benchmarks/extended.jl validation-input/iris.csv validation-input/airquality.csv validation-output' > validation-output/command.txt
+      - name: Audit design and summarize
+        run: |
+          python benchmarks/summarize_extended.py validation-output
+          cat validation-output/summary_extended.md >> "$GITHUB_STEP_SUMMARY"
+      - name: Archive validation evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthpred-extended-validation-${{ github.run_id }}
+          path: validation-output/
+          if-no-files-found: warn
+          retention-days: 90

@@ -1,0 +1,9 @@
+/Manifest.toml
+/docs/Manifest.toml
+/docs/build/
+/benchmarks/results/
+/reports/
+
+/validation-input/
+/validation-output/
+/benchmark-output/
