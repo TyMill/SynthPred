@@ -1,0 +1,79 @@
+name: Benchmark pilot
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: '1.10'
+      - uses: julia-actions/cache@v2
+      - name: Resolve benchmark environment
+        run: julia --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.precompile()'
+      - name: Run seeded smoke benchmark
+        run: |
+          mkdir -p benchmark-output
+          julia --project=. benchmarks/run.jl benchmark-output
+          cp Project.toml Manifest.toml benchmark-output/
+          git rev-parse HEAD > benchmark-output/commit.txt
+          printf '%s\n' 'julia --project=. benchmarks/run.jl benchmark-output' > benchmark-output/command.txt
+      - name: Check and summarize outputs
+        run: |
+          python - <<'PY'
+          import csv, math, os, pathlib, statistics
+          root = pathlib.Path("benchmark-output")
+          def rows(name):
+              with (root/name).open(newline="") as f:
+                  return list(csv.DictReader(f))
+          imp = rows("imputation.csv")
+          clf = rows("classification.csv")
+          expected = {(str(s), mask, method) for s in (11,23,42) for mask in ("MCAR","block") for method in ("mean","median","ffill","arima","rnn")}
+          assert len(imp) == len(expected) and {(r["seed"],r["mask"],r["method"]) for r in imp} == expected
+          assert len(clf) == 6 and {(r["seed"],r["method"]) for r in clf} == {(str(s),m) for s in (11,23,42) for m in ("majority","AutoML")}
+          for r in imp:
+              assert int(r["masked"]) == 10 and 0 <= int(r["filled"]) <= int(r["masked"])
+              if int(r["filled"]):
+                  for name in ("mae","rmse"):
+                      assert math.isfinite(float(r[name])) and float(r[name]) >= 0
+          for r in clf:
+              assert int(r["n_test"]) == 50 and 0 <= float(r["accuracy"]) <= 1
+          summary = ["## SynthPred smoke benchmark (synthetic data)", "",
+                     "These are pilot results from three seeds, not publication-level evidence.", "",
+                     "| Mask | Method | Mean MAE (filled only) | Mean RMSE (filled only) | Coverage |",
+                     "|---|---|---:|---:|---:|"]
+          for mask in ("MCAR","block"):
+              for method in ("mean","median","ffill","arima","rnn"):
+                  subset = [r for r in imp if r["mask"]==mask and r["method"]==method]
+                  scored = [r for r in subset if int(r["filled"])]
+                  mae = f'{statistics.mean(float(r["mae"]) for r in scored):.4f}' if scored else "N/A"
+                  rmse = f'{statistics.mean(float(r["rmse"]) for r in scored):.4f}' if scored else "N/A"
+                  coverage = sum(int(r["filled"]) for r in subset)/sum(int(r["masked"]) for r in subset)
+                  summary.append(f"| {mask} | {method} | {mae} | {rmse} | {coverage:.1%} |")
+          summary += ["", "| Classification method | Mean held-out accuracy |", "|---|---:|"]
+          for method in ("majority","AutoML"):
+              acc = statistics.mean(float(r["accuracy"]) for r in clf if r["method"]==method)
+              summary.append(f"| {method} | {acc:.1%} |")
+          summary += ["", "Retrospective mean/median and causal methods use different information sets. Do not interpret these as directly comparable causal baselines.", ""]
+          report = "\n".join(summary) + "\n"
+          (root/"summary.md").write_text(report)
+          with open(os.environ["GITHUB_STEP_SUMMARY"],"a") as f:
+              f.write(report)
+          print(report)
+          PY
+      - name: Upload benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synthpred-smoke-benchmark-julia110-${{ github.run_id }}
+          path: benchmark-output/
+          if-no-files-found: warn
+          retention-days: 30

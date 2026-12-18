@@ -6,10 +6,11 @@
 - [x] Shared deterministic folds, KNN settings, vote tie policy.
 - [x] Causal temporal methods; report unresolved and excluded data.
 - [x] Tests for leakage, input mutation, schema, edge cases and reproducibility.
-- [ ] Verify all GitHub Actions matrix jobs and documentation build.
+- [x] Verify GitHub Actions matrix jobs and documentation build (7/7 checks, commit `fe8f3d9`).
 - [ ] Review API compatibility and observed-value preservation on realistic tables.
 
 ## Gate B — scientific validation
+- [x] Add an executable CI pilot benchmark and artifact export (results pending).
 - [ ] Run seeded benchmarks against simple baselines across MCAR/MAR and contiguous gaps.
 - [ ] Use independent holdout or nested CV for classification. Include accuracy and
       balanced accuracy, uncertainty across seeds, runtime and memory.
