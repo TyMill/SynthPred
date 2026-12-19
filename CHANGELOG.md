@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased — v0.3 development
+
+- Add complete seeded synthetic binary classification and regularly sampled
+  AR(1)/seasonal-trend data generators, with local RNGs, input validation,
+  regression tests and API documentation. Existing v0.2.0 benchmark code is unchanged.
+
 ## 0.2.0 — Unreleased
 
 - Fixed incorrect Random and Statistics UUIDs; simplified dependencies.
