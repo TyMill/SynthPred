@@ -49,3 +49,16 @@ AI-assisted implementation and audit: ChatGPT (GPT-6.2; exact build
 identifier unavailable in this session); code, test design, documentation,
 and static inspection. Human maintainer review is pending. Local Julia
 runtime unavailable; CI is required to establish execution status.
+
+## CI follow-up (2026-12-19)
+
+[PR #23](https://github.com/TyMill/SynthPred.jl/pull/23) was merged into
+`develop/v0.3-v0.5` after [CI run 50460981352](https://github.com/TyMill/SynthPred.jl/actions/runs/50460981352)
+reported all six platform/Julia jobs and the docs job succeeded. The Julia
+1.10/macOS log confirms 92/92 assertions (62 baseline + 30 new).
+Peer/maintainer review is still pending. No new release or registry entry.
+
+Next implementation: introduce an explicit missingness-mask result and
+eligibility policy, starting with exact-count MCAR and independent RNGs.
+Preserve genuine missing values and protected targets/timestamps, and define
+both eligible-cell and overall-mask denominators before MAR/MNAR experiments.
