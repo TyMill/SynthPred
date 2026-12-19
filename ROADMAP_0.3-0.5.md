@@ -11,8 +11,8 @@ Develop a reproducible, leakage-aware framework for investigating how missingnes
 
 ## v0.3.0 — Data and missingness (Dec 19–28)
 
-- [ ] Audit current public API, package tests, and existing benchmark protocols; record compatibility requirements.
-- [ ] Design and implement seeded synthetic data generation, including a documented `generate_synthetic_data` example; preserve RNG isolation.
+- [x] Audit current public API, package tests, and existing benchmark protocols; record compatibility requirements. See [baseline audit](development/BASELINE_AUDIT_2026-12-19.md).
+- [ ] Design and implement seeded synthetic data generation, including a documented `generate_synthetic_data` example; preserve RNG isolation. Implementation, docs and regression tests added; keep open pending CI execution and maintainer review.
 - [ ] Implement controlled MCAR, observed-covariate MAR, and value-dependent MNAR simulations with explicit assumptions, ground truth, mask provenance, and achieved missingness.
 - [ ] Implement contiguous and variable-length time-series gaps, explicit warm-up and timestamp ordering checks.
 - [ ] Define input/schema validation and adversarial tests of no observed-value modification, mask consistency, no future information use in strict causal mode, and reproducibility.

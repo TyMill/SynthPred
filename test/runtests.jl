@@ -113,3 +113,5 @@ end
     @test length(one) == 1
     @test length(predict_ensemble(blend_top_models(one,X,df.target),new)) == 3
 end
+
+include("synthetic_data.jl")
